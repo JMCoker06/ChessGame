@@ -349,6 +349,8 @@ class Game
     vector<MoveRecord> moveHistory;
     map<string, int> positionHistory;
     bool gameOver = false;
+    Color getCurrentTurn() const {return currentTurn; }
+    void setGameOver() {gameOver = true;}
     chrono::seconds whiteTimeRemaining;
     chrono::seconds blackTimeRemaining;
     chrono::steady_clock::time_point turnStartTime;
@@ -367,6 +369,8 @@ class Game
     bool isStalemate(Color color);
     bool isThreefoldRepetition() const;
     bool isFiftyMoveRule() const;
+    bool isValidInput(const string& input) const;
+    pair<int, int> notationToCoords(const string& input) const;
     void checkGameState();
     void startTurnTimer();
     bool checkTimeAndDeductElapsed(); 
@@ -820,6 +824,23 @@ bool Game::isFiftyMoveRule() const
 {
     return halfMoveClock >= 100;
 }
+bool Game::isValidInput(const string& input) const
+{
+    if (input.length() != 2)
+        return false;
+    if (input[0] < 'a' || input[0] > 'h')
+        return false;
+    if (input[1] < '1' || input[1] > '8')
+        return false;
+
+    return true;
+}
+pair<int, int> Game::notationToCoords(const string& input) const
+{
+    int col = input[0] - 'a';
+    int row = 8 - (input[1] - '0');
+    return {row, col};
+}
 void Game::checkGameState()
 {
     bool inCheck = isInCheck(currentTurn);
@@ -1173,23 +1194,42 @@ int main()
     while (!game.isGameOver) // using getter
     {
         // Human turn
-        string input, toSquare;
-        cout << "\nEnter move, or 'quit' to end match: ";
-        
-        game.startTurnTimer(); // starts timing
-        
-        cin >> input;
-        if (input == "quit") break;
-        cin >> toSquare;
+        string fromInput, toInput;
+        while (true)
+        {
+            cout << "\nEnter move, or 'quit' to end match: ";
+            cin >> fromInput;
+            if (fromInput == "quit") 
+            {
+                game.setGameOver();
+                break;
+            }    
+            if (!game.isValidInput(fromInput))
+            {
+                cout << "Invalid input '" << fromInput << "'. "
+                << "Use a letter (a-h) followed by a number (1-8), e.g. e4\n";
+                continue;
+            }
+            break;
+            if (toInput == fromInput)
+            {
+                cout << "Destination is the same as origin. Try again.\n";
+                continue;
+            }
+            break;
+            if (!game.checkTimeAndDeductElapsed())
+            break;
+        }
+        if (game.isGameOver()) break;
+
+        game.startTurnTimer();
+
+        auto [fromRow, fromCol] = game.notationToCoords(fromInput);
+        auto[toRow, toCol] = game.notationToCoords(toInput);
 
         if (!game.checkTimeAndDeductElapsed())
             break;
-
-        int fromCol = input[0] - 'a';
-        int fromRow = 8 - (input[1] - '0');
-        int toCol = toSquare[0] - 'a';
-        int toRow = 8 - (toSquare[1] - '0');
-
+        
         if (!game.movePiece(fromRow, fromCol, toRow, toCol))
         {
             cout << "Invalid move, try again.\n";
