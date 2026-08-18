@@ -347,10 +347,11 @@ class Game
     bool lastMoveWasTwoSquarePawnPush = false; // for en passant logic
     vector<pair<Move, Piece*>> moveHistory; // for undo functionality
     vector<MoveRecord> moveHistory;
+    vector<string> moveNotationHistory;
     map<string, int> positionHistory;
     bool gameOver = false;
-    Color getCurrentTurn() const {return currentTurn; }
-    void setGameOver() {gameOver = true;}
+    Color aiColor = Color::Black;
+    bool isAIGame = false;
     chrono::seconds whiteTimeRemaining;
     chrono::seconds blackTimeRemaining;
     chrono::steady_clock::time_point turnStartTime;
@@ -360,16 +361,22 @@ class Game
     ~Game();
     void initializeBoard();
     void printBoard() const;
-    bool movePiece(int fromRow, int fromCol, int toRow, int toCol);
+    void printMoveHistory() const;
+    bool movePiece(int fromRow, int fromCol, int toRow, int toCol, char promotionChoice = 'Q');
     void undoMove();
+    string moveToNotation(Piece* piece, const Move& move, bool isCapture,
+    bool isEnPassant, bool isCastle, bool isPromotion, char promotionChoice) const;
     bool canCastle(Color color, bool kingside) const;
     void performCastle(Color color, bool kingside);
     bool isInCheck(Color color) const;
     bool isSquareAttacked(int row, int col, Color attackerColor) const;
     bool isStalemate(Color color);
+    bool isInsufficientMaterial() const;
     bool isThreefoldRepetition() const;
     bool isFiftyMoveRule() const;
     bool isValidInput(const string& input) const;
+    Color getCurrentTurn() const {return currentTurn; }
+    void setGameOver() {gameOver = true;}
     pair<int, int> notationToCoords(const string& input) const;
     void checkGameState();
     void startTurnTimer();
@@ -491,6 +498,37 @@ void Game::printBoard() const
     cout << "White time: " << formatTime(whiteTimeRemaining) << "\n";
     cout << "Black time: " << formatTime(blackTimeRemaining) << "\n";
 }
+void Game::printMoveHistory() const
+{
+    if (moveNotationHistory.empty())
+    {
+        cout << "No moves yet.\n";
+        return;
+    }
+
+    cout << "\n--- Move History ---\n";
+    for (int i = 0; i < (int)moveNotationHistory.size(); i++)
+    {
+        // Print move number
+        if (i % 2 == 0)
+            cout << (i / 2 + 1) << ". ";
+
+        cout << moveNotationHistory[i];
+
+        // Separate white and black moves with tab, 
+        // add newline after full moves
+        if (i % 2 == 0)
+            cout << "\t";
+        else
+            cout << "\n"; 
+    }
+
+    // If game ended on White's move, add a newline
+    if (moveNotationHistory.size() % 2 != 0)
+        cout << "\n";
+
+        cout << "-------------\n";
+}
 bool Game::movePiece(int fromRow, int fromCol, int toRow, int toCol)
 {
     Piece* piece = board.getPiece(fromRow, fromCol);
@@ -556,18 +594,26 @@ bool Game::movePiece(int fromRow, int fromCol, int toRow, int toCol)
 
             if (dynamic_cast<Pawn*>(piece) && (toRow == 0 || toRow == 7))
             {
-                char choice;
-                cout << "Promote pawn to (Q)ueen, (R)ook, (B)ishop, or (K)night: ";
+                char choice = promotionChoice;
+                cout << "Promote pawn to (Q)ueen, (R)ook, (B)ishop, or (N)night: ";
                 cin >> choice;
+
+                if (currentTurn != aiColor)
+                {
+                    cout << "Promote pawn to (Q)ueen, (R)ook, (B)ishop or (N)ight: ";
+                    cin >> choice;
+                }
 
                 Piece* promoted = nullptr;
                 switch (toupper(choice))
                 {
                     case "R": promoted = new Rook(toRow, toCol, piece->getColor()); break;
                     case "B": promoted = new Bishop(toRow, toCol, piece->getColor()); break;
-                    case "K": promoted = new Knight(toRow, toCol, piece->getColor()); break;
+                    case "N": promoted = new Knight(toRow, toCol, piece->getColor()); break;
                     default: promoted = new Queen(toRow, toCol, piece->getColor()); break;
                 }
+                record.wasPromotion = true;
+                record.originalPawn = piece;
                 board.releasePiece(toRow, toCol);
                 board.setPiece(toRow, toCol, promoted);
             }
@@ -579,6 +625,22 @@ bool Game::movePiece(int fromRow, int fromCol, int toRow, int toCol)
             //Record position for threefold repetition
             string posKey = getPositionKey();
             positionHistory[posKey]++;
+            // Detect castling
+            bool isCastle = dynamic_cast<King*>(piece) != nullptr && abs(move.toCol - move.fromCol) == 2;
+
+            // Build and store the notation 
+            string notation = moveToNotation(piece, move, record.capturedPiece != nullptr,
+            record.wasEnPassant, isCastle, record.wasPromotion, promotionChoice);
+
+            // Add check/checkmate symbol after switching turns 
+            if (isInCheck(currentTurn))
+            {
+                if (getAlllegalMoves(currentTurn).empty())
+                    notation += '#'; // checkmate
+                else 
+                    notation += '+'; // check
+            }
+            moveNotationHistory.push_back(notation);
 
             checkGameState();
             return true;
@@ -589,6 +651,8 @@ bool Game::movePiece(int fromRow, int fromCol, int toRow, int toCol)
 void Game::undoMove()
 {
     if (moveHistory.empty()) return;
+    if (!moveNotationHistory.empty())
+        moveNotationHistory.pop_back();
     MoveRecord record = moveHistory.back();
     moveHistory.pop_back();
     Move m = record.move;
@@ -631,6 +695,47 @@ void Game::undoMove()
     lastMoveWasTwoSquarePawnPush = record.previousLastMoveWasTwoSquarePawn;
     halfMoveClock = record.previousHalfMoveClock;
 }
+string Game::moveToNotation(Piece* piece, const Move& move, bool isCapture, 
+    bool isEnPassant, bool isCastle, bool isPromotion, char promotionChoice) const
+{
+    // Handle castling separately
+    if (isCastle)
+    {
+        return (move.toCol == 6) ? "0-0" : "0-0-0"; // kingside or queenside
+    }
+
+    string notation = "";
+
+    // Piece letter
+    if      (dynamic_cast<const Knight*>(piece)) notation += 'N';
+    else if (dynamic_cast<const Bishop*>(piece)) notation += 'B';
+    else if (dynamic_cast<const Rook*>(piece))  notation += 'R';
+    else if (dynamic_cast<const Queen*>(piece)) notation += 'Q';
+    else if (dynamic_cast<const King*>(piece))  notation += 'K';
+
+    // Capture symbol
+    if (isCapture || isEnPassant)
+    {
+        if (dynamic_cast<const Pawn*>(piece))
+            notation += (char)('a' + move.fromCol);
+        notation += 'x';
+    }
+    // Destination square
+    notation += (char)('a' + move.toCol);
+    notation += (char)('0' + (8 - move.toRow));
+
+    // En passant annotation
+    if (isEnPassant)
+        notation += " e.p ";
+
+    // Promotion annotation
+    if (isPromotion)
+    {
+        notation += '=';
+        notation += toupper(promotionChoice);
+    }
+    return notation;
+}
 vector<Move> Game::filterLegalMoves(Piece* piece, const vector<Move>& candidates)
 {
     vector<Move> legal;
@@ -645,6 +750,8 @@ vector<Move> Game::filterLegalMoves(Piece* piece, const vector<Move>& candidates
         board.setPiece(m.fromRow, m.fromCol, nullptr);
         piece->setRow(m.toRow);
         piece->setCol(m.toCol);
+
+        
 
         if (!isInCheck(piece->getColor()))
             legal.push_back(m);
@@ -814,6 +921,68 @@ bool Game::isStalemate(Color color)
     }
     return true; // Stalemate if no legal moves and not in check
 }
+bool Game::isInsufficientMaterial() const
+{
+    vector<Piece*> whitePieces;
+    vector<Piece*> blackPieces;
+
+    for (int r = 0; r < 8; r++)
+    {
+        // Collecting remaining pieces for both sides
+        for (int c = 0; c < 8; c++)
+        {
+            Piece* p = board.getPiece(r, c);
+            if (!p) continue;
+
+            if (p->getColor() == Color::White)
+                whitePieces.push_back(p);
+            else
+                blackPieces.push_back(p);
+        }
+    }
+    // King vs King
+    if (whitePieces.size() == 1 && blackPieces.size() == 1)
+        return true;
+    // King + minor piece vs King
+    if (whitePieces.size() == 1 && blackPieces.size() == 2)
+    {
+        for (Piece* p : blackPieces)
+            if (dynamic_cast<Knight*>(p) || dynamic_cast<Bishop*>(p))
+                return true;
+        
+    }
+    if (blackPieces.size() == 1 && whitePieces.size() == 2)
+    {
+        for (Piece* p : whitePieces)
+            if (dynamic_cast<Knight*>(p) || dynamic_cast<Bishop*>(p))
+                return true;
+    }
+    // King + Bishop vs King + Bishop (same color squares)
+    if (whitePieces.size() == 2 && blackPieces.size() == 2)
+    {
+        Bishop* whiteBishop = nullptr;
+        Bishop* blackBishop = nullptr;
+        
+        for (Piece* p : whitePieces)
+            if (Bishop* b = dynamic_cast<Bishop*>(p))
+                whiteBishop = b;
+        for (Piece* p : blackPieces)
+            if (Bishop* b = dynamic_cast<Bishop*>(p))
+                blackBishop = b;
+
+        if (whiteBishop && blackBishop)
+        {
+            // Bishops are on same color squares if
+            // (row + col) % 2 is the same for both
+            bool whiteOnLight = (whiteBishop->getRow() + whiteBishop->getCol()) % 2 == 0;
+            bool blackOnLight = (blackBishop->getRow() + blackBishop->getCol()) % 2 == 0;
+        
+            if (whiteOnLight == blackOnLight)
+                return true;
+        }
+    }
+    return false;
+}
 bool Game::isThreefoldRepetition() const;
 {
     string currentKey = getPositionKey();
@@ -852,6 +1021,11 @@ void Game::checkGameState()
     else if (!inCheck && !hasMoves)
     {
         cout << "Stalemate! It's a draw.\n";
+    }
+    else if (isInsufficientMaterial())
+    {
+        cout << "Draw by insufficient material!\n"
+        gameOver = true;
     }
     else if (isThreefoldRepetition()) // Threefold repetiton check
     {
@@ -1008,12 +1182,12 @@ class AI
     Color aiColor;
     int searchDepth;
     private:
-    int minimax(Game& game, int depth, int alpha, int beta, bool maximizingPlayer)
+    int AI::minimax(Game& game, int depth, int alpha, int beta, bool maximizingPlayer)
     {
         if (depth == 0)
         {
             // Evaluate board state and return score
-            return 0; // Placeholder evaluation
+            return evaluateBoard(game); // evaluation
         }
         vector<Move> allMoves = game.getAllLegalMoves(maximizingPlayer ? aiColor : (aiColor == Color::White ? Color::Black : Color::White));
         if (maximizingPlayer)
@@ -1101,7 +1275,7 @@ class AI
     }
     public:
     AI(Color color, int depth) : aiColor(color), searchDepth(depth) {}
-    Move getBestMove(const Game& game)
+    Move AI::getBestMove(Game& game)
     {
         vector<Move> allMoves = game.getAllLegalMoves(aiColor);
         Move bestMove = allMoves[0];
@@ -1109,7 +1283,8 @@ class AI
         for (const Move& move : allMoves)
         {
             game.movePiece(move.fromRow, move.fromCol, move.toRow, move.toCol);
-            int score = minimax(game, searchDepth - 1, false);
+            int score = minimax(game, searchDepth - 1, INT_MIN, INT_MAX, false);
+            game.undoMove();
             if (score > bestScore)
             {
                 bestScore = score;
@@ -1179,16 +1354,50 @@ int main()
     AI* ai = nullptr;
     if (choice == 2)
     {
+       void setAIMode(Color color)
+       {
+            isAIGame = true;
+            aiColor = color;
+       }  
+       // Difficulty
+       cout << "(1) Easy\n";
+       cout << "(2) Medium\n";
+       cout << "(3) Hard\n";
+       cout << "(4) Expert\n";
+       int difficulty;
+       cin >> difficulty;
+
+       int depth = 0;
+       switch (difficulty)
+       {
+            case 1: depth = 1;
+                    cout << "Easy selected.\n";
+                    break;
+            case 2: depth = 3;
+                    cout << "Medium selected.\n";
+            case 3: depth = 5;
+                    cout << "Hard selected.\n";
+                    break;
+            case 4: depth = 7;
+                    cout << "Expert selected.\n";
+                    cout << "Warning: Expert mode may take several seconds per move.\n"
+                    break;
+            default: depth = 3;
+                    cout << "Invalid choice, defaulting to Medium.\n";
+                    break;
+       }
        cout << "Color: (1) White or (2) Black\n";
        int color_choice;
        cin >> color_choice;
        if (color_choice == 1)
        {
-            ai = new AI(Color::Black, 4); // looks 4 moves ahead
+            ai = new AI(Color::Black, depth); 
+            game.setAIMode(Color::Black);
        }
        else if (color_choice == 2)
        {
-            ai = new AI (Color::White, 4); // looks 4 moves ahead
+            ai = new AI(Color::White, depth)
+            game.setAIMode(Color::White);
        }
     }
     while (!game.isGameOver) // using getter
@@ -1236,6 +1445,7 @@ int main()
             continue;
         }
         game.printBoard();
+        game.printMoveHistory();
 
         if (game.isGameOver()) break;
         // CPU turn
@@ -1247,6 +1457,7 @@ int main()
             game.movePiece(aiMove.fromRow, aiMove.fromCol, aiMove.toRow, aiMove.toCol);
             game.checkTimeAndDeductElapsed();
             game.printBoard();
+            game.printMoveHistory();
         }
     }
     delete ai;
