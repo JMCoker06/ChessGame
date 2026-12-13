@@ -1,39 +1,18 @@
+#include "Game.h"
+#include "AI.h"
 #include <iostream>
-#include <vector>
 #include <string>
-#include <memory> // for unique_ptr
-#include <cstddef> // for nullptr
-#include <optional> // represents "no move"
-#include <stdexcept> // for bounds checking exceptions
-#include <cstdlib> // for nullptr support
-#include <climits> // for additional compatibility
-#include <map> 
-#include <chrono> 
 using namespace std;
-//Forward declarations
-class Piece;
-class Square;
-class Board;
-//Defining Square class 
-class Square
-{
-    private:
-    Piece* piece = nullptr;
-    bool isLight; // true = light square, false = dark square
-    public:
-    Square(bool light) : isLight(light) {}
-    Piece* getPiece() const { return piece; }
-    void setPiece(Piece* p) { piece = p; }
-    bool getIsLight() const { return isLight; }
-};
 
 int main()
 {
     cout << "Welcome to Chess!\n";
-    cout << "Play against: (1) Human or (2) CPU\n";
+    cout << "Play against: (1) Human (2) CPU\n";
     int choice;
     cin >> choice;
+
     Game game;
+
     // Timer prompt
     cout << "Enable timer? (1) Yes (2) No\n";
     int timerChoice;
@@ -45,10 +24,10 @@ int main()
         //cin >> minutes;
         //game.enableTimer(minutes * 60);
         cout << "\nSelect time control:\n";
-        cout << "(1) Bullet - 1 minute\n"
-        cout << "(2) Blitz - 5 minutes\n"
-        cout << "(3) Rapid - 10 minutes\n"
-        cout << "(4) Classical - 30 minutes\n"
+        cout << "(1) Bullet - 1 minute\n";
+        cout << "(2) Blitz - 5 minutes\n";
+        cout << "(3) Rapid - 10 minutes\n";
+        cout << "(4) Classical - 30 minutes\n";
         cout << "(5) Custom\n";
 
         int timeChoice;
@@ -83,16 +62,14 @@ int main()
         }
         game.enableTimer(seconds);
     }
-    game.printBoard();
+    
+    // AI setup
     AI* ai = nullptr;
+    Color aiColor = Color::Black;
     if (choice == 2)
     {
-       void setAIMode(Color color)
-       {
-            isAIGame = true;
-            aiColor = color;
-       }  
        // Difficulty
+       cout << "\nSelect difficulty:\n";
        cout << "(1) Easy\n";
        cout << "(2) Medium\n";
        cout << "(3) Hard\n";
@@ -108,91 +85,92 @@ int main()
                     break;
             case 2: depth = 3;
                     cout << "Medium selected.\n";
-            case 3: depth = 5;
+                    break;
+            case 3: depth = 4;
                     cout << "Hard selected.\n";
                     break;
-            case 4: depth = 7;
+            case 4: depth = 5;
                     cout << "Expert selected.\n";
-                    cout << "Warning: Expert mode may take several seconds per move.\n"
+                    cout << "Warning: Expert mode may take several seconds per move.\n";
                     break;
             default: depth = 3;
                     cout << "Invalid choice, defaulting to Medium.\n";
                     break;
        }
-       cout << "Color: (1) White or (2) Black\n";
-       int color_choice;
-       cin >> color_choice;
-       if (color_choice == 1)
-       {
-            ai = new AI(Color::Black, depth); 
-            game.setAIMode(Color::Black);
-       }
-       else if (color_choice == 2)
-       {
-            ai = new AI(Color::White, depth)
-            game.setAIMode(Color::White);
-       }
+       cout << "Play as: (1) White (2) Black\n";
+       int colorChoice;
+       cin >> colorChoice;
+       aiColor = (colorChoice == 2) ? Color::White : Color::Black;
+
+       ai = new AI(aiColor, depth);
+       game.setAIMode(aiColor);
     }
-    while (!game.isGameOver) // using getter
+
+    game.printBoard();
+
+    while (!game.isGameOver())
     {
+        // CPU turn
+        if (ai != nullptr && game.getCurrentTurn() == aiColor)
+        {
+            cout << "CPU is thinking...\n";
+            game.startTurnTimer();
+            Move m = ai->getBestMove(game);
+            if (!game.checkTimeAndDeductElapsed())
+                break;
+            game.movePiece(m.fromRow, m.fromCol, m.toRow, m.toCol, 'Q');
+            game.printBoard();
+            game.printMoveHistory();
+            continue;
+        }
+
         // Human turn
         string fromInput, toInput;
-        while (true)
-        {
-            cout << "\nEnter move, or 'quit' to end match: ";
-            cin >> fromInput;
-            if (fromInput == "quit") 
-            {
-                game.setGameOver();
-                break;
-            }    
-            if (!game.isValidInput(fromInput))
-            {
-                cout << "Invalid input '" << fromInput << "'. "
-                << "Use a letter (a-h) followed by a number (1-8), e.g. e4\n";
-                continue;
-            }
-            break;
-            if (toInput == fromInput)
-            {
-                cout << "Destination is the same as origin. Try again.\n";
-                continue;
-            }
-            break;
-            if (!game.checkTimeAndDeductElapsed())
-            break;
-        }
-        if (game.isGameOver()) break;
-
         game.startTurnTimer();
 
+        cout << "\nEnter piece to move (e.g. e2), or 'quit': ";
+        cin >> fromInput;
+        if (fromInput == "quit") break;
+        if (!game.isValidInput(fromInput))
+        {
+            cout << "Invalid input. Use a letter a-h and a number 1-8.\n";
+            continue;
+        }
         auto [fromRow, fromCol] = game.notationToCoords(fromInput);
-        auto[toRow, toCol] = game.notationToCoords(toInput);
+        Piece* piece = game.getPieceAt(fromRow, fromCol);
+        if (!piece)
+        {
+            cout << "No piece at " << fromInput << ".\n";
+            continue;
+        }
+        if (piece->getColor() != game.getCurrentTurn())
+        {
+            cout << "That's not your piece.\n";
+            continue;
+        }
+
+        cout << "Enter destination (e.g. e4): ";
+        cin >> toInput;
+        if (toInput == "quit") break;
+        if (!game.isValidInput(toInput))
+        {
+            cout << "Invalid input. Use a letter a-h and a number 1-8.\n";
+            continue;
+        }
+        auto [toRow, toCol] = game.notationToCoords(toInput);
 
         if (!game.checkTimeAndDeductElapsed())
             break;
-        
+
         if (!game.movePiece(fromRow, fromCol, toRow, toCol))
         {
-            cout << "Invalid move, try again.\n";
+            cout << "Illegal move. Try again.\n";
             continue;
         }
         game.printBoard();
         game.printMoveHistory();
-
-        if (game.isGameOver()) break;
-        // CPU turn
-        if (ai != nullptr)
-        {
-            game.startTurnTimer();
-            cout << "CPU is thinking...\n";
-            Move aiMove = ai->getBestMove(game);
-            game.movePiece(aiMove.fromRow, aiMove.fromCol, aiMove.toRow, aiMove.toCol);
-            game.checkTimeAndDeductElapsed();
-            game.printBoard();
-            game.printMoveHistory();
-        }
     }
+
     delete ai;
     return 0;
 }
